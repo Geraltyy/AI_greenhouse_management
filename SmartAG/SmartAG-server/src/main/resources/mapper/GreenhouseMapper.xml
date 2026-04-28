@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.SmartAG.mapper.GreenhouseMapper">
+
+    <select id="selectByCondition" resultType="com.SmartAG.vo.GreenhouseVO">
+        SELECT
+        greenhouse_id,
+        greenhouse_name,
+        batch_id,
+        crop_id
+        FROM greenhouse
+        <where>
+            <if test="greenhouseId != null">
+                AND greenhouse_id = #{greenhouseId}
+            </if>
+            <if test="greenhouseName != null and greenhouseName != ''">
+                AND greenhouse_name LIKE CONCAT('%', #{greenhouseName}, '%')
+            </if>
+            <if test="batchId != null">
+                AND batch_id = #{batchId}
+            </if>
+            <if test="cropId != null">
+                AND crop_id = #{cropId}
+            </if>
+        </where>
+        ORDER BY greenhouse_id
+    </select>
+
+</mapper>

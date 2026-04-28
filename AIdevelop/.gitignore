@@ -1,0 +1,6 @@
+/GreenhouseLibrary/
+.idea
+/rag_pipeline/cache/
+/RagTest/.json
+/rag_pipeline/runtime.yaml
+/RagTest/ragtest-report.json

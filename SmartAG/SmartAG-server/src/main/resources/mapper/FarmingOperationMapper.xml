@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.SmartAG.mapper.FarmingOperationMapper">
+
+    <insert id="insert" parameterType="com.SmartAG.entity.FarmingOperation"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO farming_operation (
+            greenhouse_id, crop_id, batch_id, operation_name,
+            operation_details, image_url, operation_time, user_id, user_name, assigner_id, deadline
+        ) VALUES (
+                     #{greenhouseId}, #{cropId}, #{batchId}, #{operationName},
+                     #{operationDetails}, #{imageUrl}, #{operationTime}, #{userId}, #{userName}, #{assignerId}, #{deadline}
+                 )
+    </insert>
+
+    <select id="countByCondition" resultType="java.lang.Long">
+        SELECT COUNT(*) FROM farming_operation
+        <where>
+            <if test="greenhouseId != null">
+                AND greenhouse_id = #{greenhouseId}
+            </if>
+            <if test="cropId != null">
+                AND crop_id = #{cropId}
+            </if>
+            <if test="batchId != null">
+                AND batch_id = #{batchId}
+            </if>
+            <if test="operationName != null and operationName != ''">
+                AND operation_name LIKE CONCAT('%', #{operationName}, '%')
+            </if>
+            <if test="startTime != null">
+                AND operation_time >= #{startTime}
+            </if>
+            <if test="endTime != null">
+                AND operation_time &lt;= #{endTime}
+            </if>
+        </where>
+    </select>
+
+    <select id="selectByCondition" resultType="com.SmartAG.vo.FarmingOperationVO">
+        SELECT
+        fo.id,
+        fo.greenhouse_id,
+        g.greenhouse_name,
+        fo.crop_id,
+        c.crop_name,
+        fo.batch_id,
+        fo.operation_name,
+        fo.operation_details,
+        fo.image_url,
+        fo.operation_time,
+        fo.user_id,
+        u.user_name,
+        fo.assigner_id,
+        fo.deadline,
+        u2.user_name AS assignerName
+        FROM farming_operation fo
+        LEFT JOIN greenhouse g ON fo.greenhouse_id = g.greenhouse_id
+        LEFT JOIN crop_species c ON fo.crop_id = c.crop_id
+        LEFT JOIN user u ON fo.user_id = u.user_id
+        LEFT JOIN user u2 ON fo.assigner_id = u2.user_id
+        <where>
+            <if test="greenhouseId != null">
+                AND fo.greenhouse_id = #{greenhouseId}
+            </if>
+            <if test="cropId != null">
+                AND fo.crop_id = #{cropId}
+            </if>
+            <if test="batchId != null">
+                AND fo.batch_id = #{batchId}
+            </if>
+            <if test="operationName != null and operationName != ''">
+                AND fo.operation_name LIKE CONCAT('%', #{operationName}, '%')
+            </if>
+            <if test="startTime != null">
+                AND fo.operation_time >= #{startTime}
+            </if>
+            <if test="endTime != null">
+                AND fo.operation_time &lt;= #{endTime}
+            </if>
+        </where>
+        ORDER BY fo.operation_time DESC
+        LIMIT #{offset}, #{pageSize}
+    </select>
+
+    <select id="selectListByBatchId" resultType="com.SmartAG.vo.FarmingOperationVO">
+        SELECT
+        fo.id,
+        fo.greenhouse_id,
+        g.greenhouse_name,
+        fo.crop_id,
+        c.crop_name,
+        fo.batch_id,
+        fo.operation_name,
+        fo.operation_details,
+        fo.image_url,
+        fo.operation_time,
+        fo.user_id,
+        u.user_name,
+        fo.assigner_id,
+        fo.deadline,
+        u2.user_name AS assignerName
+        FROM farming_operation fo
+        LEFT JOIN greenhouse g ON fo.greenhouse_id = g.greenhouse_id
+        LEFT JOIN crop_species c ON fo.crop_id = c.crop_id
+        LEFT JOIN user u ON fo.user_id = u.user_id
+        LEFT JOIN user u2 ON fo.assigner_id = u2.user_id
+        WHERE fo.batch_id = #{batchId}
+        ORDER BY fo.operation_time ASC
+    </select>
+    <select id="selectAssignedTasks" resultType="com.SmartAG.vo.FarmingOperationVO">
+        SELECT
+        fo.id,
+        fo.greenhouse_id,
+        g.greenhouse_name,
+        fo.crop_id,
+        c.crop_name,
+        fo.batch_id,
+        fo.operation_name,
+        fo.operation_details,
+        fo.image_url,
+        fo.operation_time,
+        fo.user_id,
+        u.user_name,
+        fo.assigner_id,
+        fo.deadline,
+        u2.user_name AS assignerName
+        FROM farming_operation fo
+        LEFT JOIN greenhouse g ON fo.greenhouse_id = g.greenhouse_id
+        LEFT JOIN crop_species c ON fo.crop_id = c.crop_id
+        LEFT JOIN user u ON fo.user_id = u.user_id
+        LEFT JOIN user u2 ON fo.assigner_id = u2.user_id
+        WHERE fo.assigner_id = #{assignerId}
+        AND fo.deadline IS NOT NULL
+        ORDER BY fo.deadline ASC
+    </select>
+
+    <select id="selectMyTasks" resultType="com.SmartAG.vo.FarmingOperationVO">
+        SELECT
+        fo.id,
+        fo.greenhouse_id,
+        g.greenhouse_name,
+        fo.crop_id,
+        c.crop_name,
+        fo.batch_id,
+        fo.operation_name,
+        fo.operation_details,
+        fo.image_url,
+        fo.operation_time,
+        fo.user_id,
+        u.user_name,
+        fo.assigner_id,
+        fo.deadline,
+        u2.user_name AS assignerName
+        FROM farming_operation fo
+        LEFT JOIN greenhouse g ON fo.greenhouse_id = g.greenhouse_id
+        LEFT JOIN crop_species c ON fo.crop_id = c.crop_id
+        LEFT JOIN user u ON fo.user_id = u.user_id
+        LEFT JOIN user u2 ON fo.assigner_id = u2.user_id
+        WHERE fo.user_id = #{userId}
+        AND fo.deadline IS NOT NULL
+        ORDER BY fo.deadline ASC
+    </select>
+    <update id="updateTaskCompletion">
+        UPDATE farming_operation
+        SET 
+            operation_details = #{operationDetails},
+            image_url = #{imageUrl},
+            operation_time = #{operationTime}
+        WHERE id = #{taskId}
+    </update>
+
+    <select id="selectById" resultType="com.SmartAG.entity.FarmingOperation">
+        SELECT * FROM farming_operation WHERE id = #{id}
+    </select>
+
+    <update id="update" parameterType="com.SmartAG.entity.FarmingOperation">
+        UPDATE farming_operation
+        <set>
+            <if test="greenhouseId != null">greenhouse_id = #{greenhouseId},</if>
+            <if test="cropId != null">crop_id = #{cropId},</if>
+            <if test="batchId != null">batch_id = #{batchId},</if>
+            <if test="operationName != null">operation_name = #{operationName},</if>
+            <if test="operationDetails != null">operation_details = #{operationDetails},</if>
+            <if test="imageUrl != null">image_url = #{imageUrl},</if>
+            <if test="operationTime != null">operation_time = #{operationTime},</if>
+            <if test="deadline != null">deadline = #{deadline},</if>
+        </set>
+        WHERE id = #{id}
+    </update>
+
+    <delete id="deleteById">
+        DELETE FROM farming_operation WHERE id = #{id}
+    </delete>
+</mapper>

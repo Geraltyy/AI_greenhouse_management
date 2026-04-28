@@ -1,0 +1,5 @@
+greenhouse_management的数据库为不带ai功能的基础数据库
+
+ai_greenhouse的数据库为带ai对话记忆的数据库
+
+postgreSQL为RAG所需的向量数据库，运行在docker中

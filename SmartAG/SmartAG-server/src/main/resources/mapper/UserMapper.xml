@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.SmartAG.mapper.UserMapper">
+
+    <select id="selectByIdAndPassword" resultType="com.SmartAG.entity.User">
+        SELECT * FROM user
+        WHERE user_id = #{userId} AND user_password = #{password}
+    </select>
+
+    <insert id="insert" parameterType="com.SmartAG.entity.User">
+        INSERT INTO user (user_id, user_name, user_password, user_level)
+        VALUES (#{userId}, #{userName}, #{userPassword}, #{userLevel})
+    </insert>
+
+    <select id="selectLevelById" resultType="java.lang.Integer">
+        SELECT user_level FROM user WHERE user_id = #{userId}
+    </select>
+
+    <select id="existsByUserId" resultType="boolean">
+        SELECT COUNT(*) FROM user WHERE user_id = #{userId}
+    </select>
+
+    <!-- 条件计数 -->
+    <select id="countByCondition" parameterType="com.SmartAG.entity.User" resultType="java.lang.Long">
+        SELECT COUNT(*) FROM user
+        <where>
+            <if test="userId != null and userId != ''">
+                AND user_id LIKE CONCAT('%', #{userId}, '%')
+            </if>
+            <if test="userName != null and userName != ''">
+                AND user_name LIKE CONCAT('%', #{userName}, '%')
+            </if>
+            <if test="userLevel != null">
+                AND user_level = #{userLevel}
+            </if>
+        </where>
+    </select>
+
+    <!-- 条件分页查询 -->
+    <select id="selectByCondition" resultType="com.SmartAG.entity.User">
+        SELECT user_id, user_name, user_level FROM user
+        <where>
+            <if test="user.userId != null and user.userId != ''">
+                AND user_id LIKE CONCAT('%', #{user.userId}, '%')
+            </if>
+            <if test="user.userName != null and user.userName != ''">
+                AND user_name LIKE CONCAT('%', #{user.userName}, '%')
+            </if>
+            <if test="user.userLevel != null">
+                AND user_level = #{user.userLevel}
+            </if>
+        </where>
+        ORDER BY user_id
+        LIMIT #{offset}, #{pageSize}
+    </select>
+
+    <!-- 更新用户信息 -->
+    <update id="update" parameterType="com.SmartAG.entity.User">
+        UPDATE user
+        <set>
+            <if test="userName != null and userName != ''">
+                user_name = #{userName},
+            </if>
+            <if test="userPassword != null and userPassword != ''">
+                user_password = #{userPassword},
+            </if>
+            <if test="userLevel != null">
+                user_level = #{userLevel}
+            </if>
+        </set>
+        WHERE user_id = #{userId}
+    </update>
+
+    <select id="selectAll" resultType="com.SmartAG.vo.UserVO">
+        SELECT user_id, user_name, user_level FROM user
+    </select>
+
+    <delete id="deleteById">
+        DELETE FROM user WHERE user_id = #{userId}
+    </delete>
+</mapper>

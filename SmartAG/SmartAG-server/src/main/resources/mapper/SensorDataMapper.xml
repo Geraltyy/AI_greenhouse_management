@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd" >
+<mapper namespace="com.SmartAG.mapper.SensorDataMapper">
+
+    <insert id="insertBatchTemperature">
+        INSERT INTO greenhouse_temperature (greenhouse_id, data, collection_time, batch_id)
+        VALUES
+        <foreach collection="list" item="item" separator=",">
+            (#{item.greenhouseId}, #{item.data}, #{item.collectionTime}, #{batchId})
+        </foreach>
+    </insert>
+
+    <insert id="insertBatchAirHumidity">
+        INSERT INTO greenhouse_humidity_air (greenhouse_id, data, collection_time, batch_id)
+        VALUES
+        <foreach collection="list" item="item" separator=",">
+            (#{item.greenhouseId}, #{item.data}, #{item.collectionTime}, #{batchId})
+        </foreach>
+    </insert>
+
+    <insert id="insertBatchSoilMoisture">
+        INSERT INTO greenhouse_humidity_soil (greenhouse_id, data, collection_time, batch_id)
+        VALUES
+        <foreach collection="list" item="item" separator=",">
+            (#{item.greenhouseId}, #{item.data}, #{item.collectionTime}, #{batchId})
+        </foreach>
+    </insert>
+
+    <insert id="insertBatchLight">
+        INSERT INTO greenhouse_light (greenhouse_id, data, collection_time, batch_id)
+        VALUES
+        <foreach collection="list" item="item" separator=",">
+            (#{item.greenhouseId}, #{item.data}, #{item.collectionTime}, #{batchId})
+        </foreach>
+    </insert>
+
+    <insert id="insertBatchOxygen">
+        INSERT INTO greenhouse_oxygen (greenhouse_id, data, collection_time, batch_id)
+        VALUES
+        <foreach collection="list" item="item" separator=",">
+            (#{item.greenhouseId}, #{item.data}, #{item.collectionTime}, #{batchId})
+        </foreach>
+    </insert>
+
+    <insert id="insertBatchCO2">
+        INSERT INTO greenhouse_co2 (greenhouse_id, data, collection_time, batch_id)
+        VALUES
+        <foreach collection="list" item="item" separator=",">
+            (#{item.greenhouseId}, #{item.data}, #{item.collectionTime}, #{batchId})
+        </foreach>
+    </insert>
+
+</mapper>
+

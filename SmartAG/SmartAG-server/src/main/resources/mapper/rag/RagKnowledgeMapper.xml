@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.SmartAG.mapper.rag.RagKnowledgeMapper">
+
+    <select id="selectKnowledgeChunks" resultType="com.SmartAG.vo.RagChunkHitRowVO">
+        WITH query_ctx AS (
+            SELECT
+                CAST(#{vectorLiteral} AS vector) AS query_embedding,
+                plainto_tsquery('jiebacfg', #{query}) AS query_ts
+        )
+        SELECT
+            d.id AS document_id,
+            d.doc_code,
+            d.title,
+            d.category,
+            d.metadata::text AS document_metadata_text,
+            c.chunk_no,
+            c.chunk_text,
+            c.metadata::text AS chunk_metadata_text,
+            GREATEST(0, 1 - (c.embedding <![CDATA[<=>]]> q.query_embedding)) AS vector_score,
+            ts_rank_cd(c.fts, q.query_ts) AS fts_score,
+            (
+                #{vectorWeight} * GREATEST(0, 1 - (c.embedding <![CDATA[<=>]]> q.query_embedding))
+                + #{fullTextWeight} * ts_rank_cd(c.fts, q.query_ts)
+            ) AS final_score
+        FROM rag.kb_chunk c
+        JOIN rag.kb_document d ON d.id = c.document_id
+        CROSS JOIN query_ctx q
+        WHERE d.status = 'active'
+          AND c.status = 'active'
+          AND c.embedding IS NOT NULL
+          AND c.embedding_model = #{embeddingModel}
+          AND c.embedding_version = #{embeddingVersion}
+          <if test="category != null and category != ''">
+              AND d.category = #{category}
+          </if>
+          AND (
+                c.fts @@ q.query_ts
+                OR GREATEST(0, 1 - (c.embedding <![CDATA[<=>]]> q.query_embedding)) <![CDATA[>=]]> #{minVectorScore}
+          )
+        ORDER BY final_score DESC, vector_score DESC, d.updated_at DESC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

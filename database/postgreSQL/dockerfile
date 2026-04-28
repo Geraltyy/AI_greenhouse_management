@@ -1,0 +1,17 @@
+FROM pgvector/pgvector:pg16-bookworm
+
+RUN apt-get update && apt-get install -y \
+    git \
+    cmake \
+    build-essential \
+    postgresql-server-dev-16 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /tmp
+RUN git clone --recursive https://github.com/jaiminpan/pg_jieba.git \
+    && cd pg_jieba \
+    && mkdir build \
+    && cd build \
+    && cmake -DPostgreSQL_TYPE_INCLUDE_DIR=/usr/include/postgresql/16/server .. \
+    && make \
+    && make install

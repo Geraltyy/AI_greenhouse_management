@@ -1,0 +1,12 @@
+file: ../GreenhouseLibrary/2026.3.20/chunk_data/*.yaml
+db_url: postgresql://postgres:你的密码@localhost:15432/rag_db
+embedding_api_key: "sk-xxxxxxxxxx"
+embedding_api_url: https://api.siliconflow.cn/v1/embeddings
+embedding_model: Qwen/Qwen3-Embedding-0.6B
+embedding_version: v1
+cache_dir: ./cache
+min_chunk_chars: 150
+target_chunk_chars: 300
+max_chunk_chars: 450
+overlap_chars: 40
+request_timeout_seconds: 60

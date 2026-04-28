@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: SmartAG Dashboards
+    orgId: 1
+    folder: SmartAG
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

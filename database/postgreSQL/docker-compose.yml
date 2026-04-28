@@ -1,0 +1,26 @@
+version: '3.8'
+
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: dockerfile
+    container_name: greenhouse-rag-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: 352537268975yy
+      POSTGRES_DB: rag_db
+    ports:
+      - "15432:5432"
+    volumes:
+      - ./init-rag-schema.sql:/docker-entrypoint-initdb.d/init-rag-schema.sql:ro
+      - D:/pgdata:/var/lib/postgresql
+      # 挂载位置不要动，改为data会报错
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:

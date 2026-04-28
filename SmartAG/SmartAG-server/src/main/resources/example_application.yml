@@ -1,0 +1,101 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: SmartAG-Server
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+    serialization:
+      write-dates-as-timestamps: false
+
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/ai_greenhouse # todo 数据库
+      ?useUnicode=true
+      &characterEncoding=utf-8
+      &useSSL=false
+      &serverTimezone=Asia/Shanghai
+      &allowPublicKeyRetrieval=true
+    username: root
+    password:  # todo 填入数据库密码
+
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      database: 0
+      timeout: 3000ms
+
+  ai:
+    deepseek:
+      base-url: https://api.siliconflow.cn/v1
+      api-key: sk-xxxxxxx  # todo 填入api key
+      chat:
+        options:
+          temperature: 0.4
+          max-tokens: 4096
+          top-p: 0.7
+          frequency-penalty: 0.5
+    chat:
+      memory:
+        repository:
+          jdbc:
+            initialize-schema: never
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  type-aliases-package: com.SmartAG.pojo
+  configuration:
+    map-underscore-to-camel-case: true
+
+logging:
+  level:
+    com.SmartAG: debug
+
+smartag:
+  jwt:
+    secret-key: "mR3XXkL6v8y$B&E)H@McQfTjWnZr4t7w!z%C*F-JaNdRgUkXp2s5v8y/B?E(G+Kb"
+    ttl: 86400000
+    token-name: token
+  rag:
+    enabled: true
+    db-url: jdbc:postgresql://localhost:5432/rag_db
+    db-username: postgres
+    db-password: # todo 填入数据库密码
+    embedding-api-url: https://api.siliconflow.cn/v1/embeddings
+    embedding-api-key: sk-xxxxxxx  # todo 填入api key
+    embedding-version: v1
+    top-k: 5
+    min-vector-score: 0.55
+    vector-weight: 0.75
+    full-text-weight: 0.25
+    request-timeout-seconds: 60
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+    enabled: true
+  show-actuator: false
+  default-produces-media-type: application/json
+  default-consumes-media-type: application/json
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+    prometheus:
+      enabled: true
+  prometheus:
+    metrics:
+      export:
+        enabled: true
