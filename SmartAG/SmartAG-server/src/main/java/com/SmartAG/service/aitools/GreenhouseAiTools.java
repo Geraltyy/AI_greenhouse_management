@@ -1,11 +1,13 @@
 package com.SmartAG.service.aitools;
 
 import com.SmartAG.dto.FarmingOperationQueryDto;
+import com.SmartAG.properties.ExaProperties;
 import com.SmartAG.result.Result;
 import com.SmartAG.service.FarmingOperationService;
 import com.SmartAG.service.GreenhouseService;
 import com.SmartAG.service.GrowthService;
 import com.SmartAG.service.RagKnowledgeService;
+import com.SmartAG.utils.ExaSourceParser;
 import com.SmartAG.service.SensorDataService;
 import com.SmartAG.utils.ToolProgressContext;
 import com.SmartAG.vo.AllSensorDataVO;
@@ -19,11 +21,18 @@ import com.SmartAG.vo.SensorDataVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestTemplate;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Component
@@ -39,6 +48,9 @@ public class GreenhouseAiTools {
     private SensorDataService sensorDataService;
     @Autowired
     private RagKnowledgeService ragKnowledgeService;
+    @Autowired
+    private ExaProperties exaProperties;
+
 
     @Tool(description = """
             查询系统内全部大棚基础信息（只读）
@@ -223,6 +235,71 @@ public class GreenhouseAiTools {
         } catch (Exception ex) {
             log.warn("RAG搜索失败", ex);
             return Result.error("RAG搜索失败: " + ex.getMessage());
+        }
+    }
+
+    @Tool(description = """
+        联网搜索引擎。当 RAG 知识库中没有找到相关信息，或者信息不够完整时使用此工具进行互联网搜索。
+        适用于以下场景：
+        - RAG 知识库返回为空或与问题无关
+        - 需要最新信息（如最新政策、新闻、招生动态）
+        - 知识库未覆盖的问题
+        注意：
+        - 优先使用 searchKnowledge 搜索校内知识库，只有知识库信息不足时才使用本工具
+        - 最多调用 1-2 次，之后必须给出最终回答
+        参数说明：
+        - query：必填，搜索关键词或完整问题
+        返回内容：
+        - 互联网搜索结果文本
+        """)
+    public Result<String> searchWeb(String query) {
+        log.info("AI 联网搜索，query={}", query);
+        ToolProgressContext.emit("[TOOL] 正在联网搜索" + query + "...");
+
+        if (query == null || query.isBlank()) {
+            return Result.error("查询内容不能为空");
+        }
+
+        if (!exaProperties.isEnabled()) {
+            return Result.error("联网搜索功能未启用");
+        }
+
+        try {
+            SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+            factory.setConnectTimeout(Duration.ofSeconds(exaProperties.getRequestTimeoutSeconds()));
+            factory.setReadTimeout(Duration.ofSeconds(exaProperties.getRequestTimeoutSeconds()));
+            RestTemplate restTemplate = new RestTemplate(factory);
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setBearerAuth(exaProperties.getApiKey());
+
+            Map<String, Object> body = Map.of(
+                    "model", exaProperties.getModel(),
+                    "messages", List.of(Map.of("role", "user", "content", query))
+            );
+
+            HttpEntity<Map<String, Object>> request = new HttpEntity<>(body, headers);
+
+            String response = restTemplate.postForObject(
+                    exaProperties.getApiUrl(),
+                    request,
+                    String.class
+            );
+
+            log.info("Exa 联网搜索完成，query={}, responseLength={}", query,
+                    response != null ? response.length() : 0);
+
+            if (response == null || response.isBlank()) {
+                return Result.error("联网搜索未返回结果");
+            }
+
+            ExaSourceParser.emitSources(response);
+
+            return Result.success(response);
+        } catch (Exception ex) {
+            log.warn("Exa 联网搜索失败，query={}", query, ex);
+            return Result.error("联网搜索失败: " + ex.getMessage());
         }
     }
 

@@ -1,13 +1,14 @@
 package com.SmartAG.service.impl;
 
+import com.SmartAG.config.LimitConfig;
 import com.SmartAG.constant.AiModelConstant;
 import com.SmartAG.constant.AiPromptConstant;
 import com.SmartAG.context.UserContext;
 import com.SmartAG.dto.ChatRequest;
 import com.SmartAG.entity.Conversation;
-import com.SmartAG.mapper.ChatMemoryMapper;
 import com.SmartAG.mapper.ConversationMapper;
 import com.SmartAG.service.AiChatService;
+import com.SmartAG.service.ConversationMemoryCacheService;
 import com.SmartAG.utils.ToolProgressContext;
 import com.SmartAG.vo.AiReasoningResultVO;
 import com.SmartAG.vo.ChatHistoryVO;
@@ -28,7 +29,7 @@ import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -51,24 +52,20 @@ public class AiChatServiceImpl implements AiChatService {
 
     @Qualifier("chatClient")
     private final ChatClient toolChatClient;
-
     @Qualifier("streamChatClient")
     private final ChatClient streamChatClient;
-
     @Qualifier("titleClient")
     private final ChatClient titleClient;
-
     @Qualifier("aiReasoningExecutor")
     private final Executor aiReasoningExecutor;
-
     @Qualifier("aiTitleExecutor")
     private final Executor aiTitleExecutor;
-
     @Qualifier("aiWatchdogScheduler")
     private final ScheduledExecutorService aiWatchdogScheduler;
 
+    private final LimitConfig limitConfig;
     private final ConversationMapper conversationMapper;
-    private final ChatMemoryMapper chatMemoryMapper;
+    private final ConversationMemoryCacheService conversationMemoryCacheService;
     private final ObjectMapper objectMapper;
 
     public AiChatServiceImpl(@Qualifier("chatClient") ChatClient toolChatClient,
@@ -77,8 +74,9 @@ public class AiChatServiceImpl implements AiChatService {
                              @Qualifier("aiReasoningExecutor") Executor aiReasoningExecutor,
                              @Qualifier("aiTitleExecutor") Executor aiTitleExecutor,
                              @Qualifier("aiWatchdogScheduler") ScheduledExecutorService aiWatchdogScheduler,
+                             LimitConfig limitConfig,
                              ConversationMapper conversationMapper,
-                             ChatMemoryMapper chatMemoryMapper,
+                             ConversationMemoryCacheService conversationMemoryCacheService,
                              ObjectMapper objectMapper) {
         this.toolChatClient = toolChatClient;
         this.streamChatClient = streamChatClient;
@@ -86,8 +84,9 @@ public class AiChatServiceImpl implements AiChatService {
         this.aiReasoningExecutor = aiReasoningExecutor;
         this.aiTitleExecutor = aiTitleExecutor;
         this.aiWatchdogScheduler = aiWatchdogScheduler;
+        this.limitConfig = limitConfig;
         this.conversationMapper = conversationMapper;
-        this.chatMemoryMapper = chatMemoryMapper;
+        this.conversationMemoryCacheService = conversationMemoryCacheService;
         this.objectMapper = objectMapper;
     }
 
@@ -103,7 +102,12 @@ public class AiChatServiceImpl implements AiChatService {
         if (conversationId == null || conversationId.isBlank()) {
             return false;
         }
-        return conversationMapper.hideConversation(conversationId, UserContext.getUserId()) > 0;
+        String userId = UserContext.getUserId();
+        boolean hidden = conversationMapper.hideConversation(conversationId, userId) > 0;
+        if (hidden) {
+            conversationMemoryCacheService.removeConversation(userId, conversationId);
+        }
+        return hidden;
     }
 
     @Override
@@ -114,45 +118,32 @@ public class AiChatServiceImpl implements AiChatService {
         if (!isConversationOwnedByCurrentUser(conversationId)) {
             return List.of();
         }
-        return chatMemoryMapper.findConversationMessages(conversationId);
+        return conversationMemoryCacheService.reloadConversationCache(UserContext.getUserId(), conversationId);
     }
 
     @Override
     public Flux<ServerSentEvent<String>> chatStream(ChatRequest chatRequest) {
         long streamStartNs = System.nanoTime();
+        String userId = UserContext.getUserId();
         String userMessage = chatRequest.resolveUserMessage();
 
-        String conversationId = trimToNull(chatRequest.getConversationId());
-        boolean isNew = conversationId == null;
-
-        if (isNew) {
-            conversationId = UUID.randomUUID().toString();
-            Conversation conversation = new Conversation();
-            conversation.setUserId(UserContext.getUserId());
-            conversation.setConversationId(conversationId);
-            conversation.setTitle(DEFAULT_TITLE);
-            conversationMapper.insert(conversation);
-        } else if (!isConversationOwnedByCurrentUser(conversationId)) {
-            return Flux.just(
-                    buildErrorEvent(
-                            conversationId,
-                            "Conversation not found or not accessible.",
-                            ERROR_TYPE,
-                            "conversation_not_found"
-                    ),
-                    buildDoneEvent()
-            );
+        ConversationSession session = prepareConversationSession(chatRequest, userId);
+        if (session.errorFlux() != null) {
+            return session.errorFlux();
         }
 
-        final String finalConversationId = conversationId;
+        String conversationId = session.conversationId();
+        boolean isNew = session.isNew();
         final String completionId = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "");
         final String responseModel = AiModelConstant.CHAT_MODEL;
 
-        log.info("AI chat stream started, conversationId={}, isNew={}", finalConversationId, isNew);
+        log.info("AI chat stream started, conversationId={}, isNew={}", conversationId, isNew);
 
         Sinks.Many<ServerSentEvent<String>> progressSink = Sinks.many().unicast().onBackpressureBuffer();
         AtomicLong lastProgressAtMs = new AtomicLong(System.currentTimeMillis());
         AtomicBoolean toolInvoked = new AtomicBoolean(false);
+        StringBuilder assistantReplyBuilder = new StringBuilder();
+
         Consumer<String> progressConsumer = message -> {
             String normalized = normalizeProgressMessage(message);
             if (normalized == null) {
@@ -165,7 +156,7 @@ public class AiChatServiceImpl implements AiChatService {
             progressSink.tryEmitNext(buildReasoningChunkEvent(
                     completionId,
                     responseModel,
-                    finalConversationId,
+                    conversationId,
                     null,
                     normalized
             ));
@@ -179,15 +170,16 @@ public class AiChatServiceImpl implements AiChatService {
                     String title = generateTitle(userMessage);
                     String safeTitle = trimToNull(title);
                     if (safeTitle != null) {
-                        conversationMapper.updateTitle(finalConversationId, safeTitle);
+                        conversationMapper.updateTitle(conversationId, safeTitle);
+                        conversationMemoryCacheService.updateConversationTitle(userId, conversationId, safeTitle);
                     }
                     long elapsedMs = Duration.ofNanos(System.nanoTime() - titleStartNs).toMillis();
-                    log.info("AI title generation completed, conversationId={}, elapsedMs={}", finalConversationId, elapsedMs);
+                    log.info("AI title generation completed, conversationId={}, elapsedMs={}", conversationId, elapsedMs);
                     return safeTitle;
                 } catch (Exception ex) {
                     long elapsedMs = Duration.ofNanos(System.nanoTime() - titleStartNs).toMillis();
                     log.warn("AI title generation failed, conversationId={}, elapsedMs={}, reason={}",
-                            finalConversationId, elapsedMs, ex.getMessage(), ex);
+                            conversationId, elapsedMs, ex.getMessage(), ex);
                     throw ex;
                 }
             }, aiTitleExecutor);
@@ -204,18 +196,18 @@ public class AiChatServiceImpl implements AiChatService {
                         .call()
                         .content();
                 long elapsedMs = Duration.ofNanos(System.nanoTime() - reasoningStartNs).toMillis();
-                log.info("AI reasoning completed, conversationId={}, elapsedMs={}", finalConversationId, elapsedMs);
+                log.info("AI reasoning completed, conversationId={}, elapsedMs={}", conversationId, elapsedMs);
                 return parseReasoningResult(reasoningResult);
             } catch (Exception ex) {
                 long elapsedMs = Duration.ofNanos(System.nanoTime() - reasoningStartNs).toMillis();
                 log.warn("AI reasoning failed, conversationId={}, elapsedMs={}, reason={}",
-                        finalConversationId, elapsedMs, ex.getMessage(), ex);
+                        conversationId, elapsedMs, ex.getMessage(), ex);
                 throw ex;
             } finally {
                 progressSink.tryEmitNext(buildReasoningChunkEvent(
                         completionId,
                         responseModel,
-                        finalConversationId,
+                        conversationId,
                         null,
                         "Tool execution completed. Generating final answer..."
                 ));
@@ -224,20 +216,20 @@ public class AiChatServiceImpl implements AiChatService {
             }
         }, aiReasoningExecutor);
         CompletableFuture<AiReasoningResultVO> reasoningFuture =
-                applyToolIdleTimeout(reasoningTask, lastProgressAtMs, toolInvoked, finalConversationId);
+                applyToolIdleTimeout(reasoningTask, lastProgressAtMs, toolInvoked, conversationId);
 
         Flux<ServerSentEvent<String>> initialStream = Flux.just(
                 buildRoleChunkEvent(
                         completionId,
                         responseModel,
-                        finalConversationId,
+                        conversationId,
                         isNew ? DEFAULT_TITLE : null,
                         "assistant"
                 ),
                 buildReasoningChunkEvent(
                         completionId,
                         responseModel,
-                        finalConversationId,
+                        conversationId,
                         null,
                         "Starting analysis..."
                 )
@@ -248,7 +240,7 @@ public class AiChatServiceImpl implements AiChatService {
                 : Mono.fromFuture(titleFuture)
                 .timeout(Duration.ofSeconds(12))
                 .filter(title -> title != null && !title.isBlank())
-                .map(title -> buildMetaChunkEvent(completionId, responseModel, finalConversationId, title))
+                .map(title -> buildMetaChunkEvent(completionId, responseModel, conversationId, title))
                 .onErrorResume(ex -> Mono.empty())
                 .flux();
 
@@ -257,47 +249,43 @@ public class AiChatServiceImpl implements AiChatService {
                 .flatMapMany(reasoningResult -> {
                     if (reasoningResult == null || !hasReasoningContent(reasoningResult)) {
                         return Flux.just(buildErrorEvent(
-                                finalConversationId,
+                                conversationId,
                                 "Tool reasoning returned an empty result.",
                                 ERROR_TYPE,
                                 "reasoning_empty"
                         ));
                     }
 
-                    /*
-                    List<ServerSentEvent<String>> reasoningSummaryEvents =
-                            buildReasoningSummaryEvents(completionId, responseModel, finalConversationId, reasoningResult);
-                    */
-
                     Flux<ServerSentEvent<String>> streamContent = streamChatClient.prompt()
                             .system(buildAnswerPrompt(serializeReasoningResult(reasoningResult)))
                             .user(userMessage)
-                            .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, finalConversationId))
+                            .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, conversationId))
                             .stream()
                             .content()
                             .filter(chunk -> chunk != null && !chunk.isBlank())
-                            .map(chunk -> buildContentChunkEvent(completionId, responseModel, finalConversationId, chunk))
+                            .doOnNext(assistantReplyBuilder::append)
+                            .map(chunk -> buildContentChunkEvent(completionId, responseModel, conversationId, chunk))
                             .switchIfEmpty(Flux.just(buildErrorEvent(
-                                    finalConversationId,
+                                    conversationId,
                                     "Model returned no answer content.",
                                     ERROR_TYPE,
                                     "empty_completion"
                             )));
 
                     return Flux.concat(
-                            // Flux.fromIterable(reasoningSummaryEvents),
                             streamContent,
-                            Flux.just(buildFinishChunkEvent(completionId, responseModel, finalConversationId, "stop"))
+                            Flux.just(buildFinishChunkEvent(completionId, responseModel, conversationId, "stop"))
                     );
                 })
+                .doOnComplete(() -> cacheConversationRound(userId, conversationId, userMessage, assistantReplyBuilder.toString()))
                 .onErrorResume(ex -> {
                     Throwable rootCause = unwrap(ex);
                     long elapsedMs = Duration.ofNanos(System.nanoTime() - streamStartNs).toMillis();
                     if (rootCause instanceof ToolIdleTimeoutException) {
                         log.warn("AI tool progress timeout, conversationId={}, elapsedMs={}, reason={}",
-                                finalConversationId, elapsedMs, rootCause.getMessage());
+                                conversationId, elapsedMs, rootCause.getMessage());
                         return Flux.just(buildErrorEvent(
-                                finalConversationId,
+                                conversationId,
                                 "Tool execution timed out after 30 seconds without progress.",
                                 ERROR_TYPE,
                                 "tool_timeout"
@@ -305,18 +293,18 @@ public class AiChatServiceImpl implements AiChatService {
                     }
                     if (rootCause instanceof TimeoutException) {
                         log.warn("AI stream timeout, conversationId={}, elapsedMs={}, reason={}",
-                                finalConversationId, elapsedMs, rootCause.getMessage());
+                                conversationId, elapsedMs, rootCause.getMessage());
                         return Flux.just(buildErrorEvent(
-                                finalConversationId,
+                                conversationId,
                                 "Streaming answer timed out.",
                                 ERROR_TYPE,
                                 "completion_timeout"
                         ));
                     }
                     log.warn("AI stream failed, conversationId={}, elapsedMs={}, reason={}",
-                            finalConversationId, elapsedMs, rootCause.getMessage(), rootCause);
+                            conversationId, elapsedMs, rootCause.getMessage(), rootCause);
                     return Flux.just(buildErrorEvent(
-                            finalConversationId,
+                            conversationId,
                             "Streaming answer failed.",
                             ERROR_TYPE,
                             "completion_failed"
@@ -330,8 +318,59 @@ public class AiChatServiceImpl implements AiChatService {
                 .concatWith(Mono.just(buildDoneEvent()))
                 .doOnComplete(() -> {
                     long elapsedMs = Duration.ofNanos(System.nanoTime() - streamStartNs).toMillis();
-                    log.info("AI chat stream completed, conversationId={}, elapsedMs={}", finalConversationId, elapsedMs);
+                    log.info("AI chat stream completed, conversationId={}, elapsedMs={}", conversationId, elapsedMs);
                 });
+    }
+
+    private ConversationSession prepareConversationSession(ChatRequest chatRequest, String userId) {
+        String conversationId = trimToNull(chatRequest.getConversationId());
+        boolean isNew = conversationId == null;
+
+        if (isNew) {
+            long currentConversations = conversationMemoryCacheService.getConversationCount(userId);
+            if (currentConversations >= limitConfig.getMaxConversationsPerUser()) {
+                return ConversationSession.error(Flux.just(
+                        buildErrorEvent(null, "Conversation limit exceeded.", ERROR_TYPE, "conversation_limit"),
+                        buildDoneEvent()
+                ));
+            }
+            String newConversationId = UUID.randomUUID().toString();
+            Conversation conversation = new Conversation();
+            conversation.setUserId(userId);
+            conversation.setConversationId(newConversationId);
+            conversation.setTitle(DEFAULT_TITLE);
+            conversationMapper.insert(conversation);
+            conversationMemoryCacheService.initializeConversation(userId, newConversationId, DEFAULT_TITLE);
+            return ConversationSession.success(newConversationId, true);
+        }
+
+        if (!isConversationOwnedByCurrentUser(conversationId)) {
+            return ConversationSession.error(Flux.just(
+                    buildErrorEvent(conversationId, "Conversation not found or not accessible.", ERROR_TYPE, "conversation_not_found"),
+                    buildDoneEvent()
+            ));
+        }
+
+        long currentRounds = conversationMemoryCacheService.getRoundCount(userId, conversationId);
+        if (currentRounds + 1L > limitConfig.getMaxRoundsPerConversation()) {
+            return ConversationSession.error(Flux.just(
+                    buildErrorEvent(conversationId, "Conversation round limit exceeded.", ERROR_TYPE, "conversation_round_limit"),
+                    buildDoneEvent()
+            ));
+        }
+
+        return ConversationSession.success(conversationId, false);
+    }
+
+    private void cacheConversationRound(String userId, String conversationId, String userMessage, String assistantMessage) {
+        if (assistantMessage == null || assistantMessage.isBlank()) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        conversationMemoryCacheService.appendMessages(userId, conversationId, List.of(
+                ChatMessageVO.builder().role("user").content(userMessage).timestamp(now).build(),
+                ChatMessageVO.builder().role("assistant").content(assistantMessage).timestamp(now).build()
+        ));
     }
 
     private ServerSentEvent<String> buildRoleChunkEvent(String completionId,
@@ -447,35 +486,6 @@ public class AiChatServiceImpl implements AiChatService {
 
     private ServerSentEvent<String> buildDoneEvent() {
         return ServerSentEvent.<String>builder("[DONE]").build();
-    }
-
-    private List<ServerSentEvent<String>> buildReasoningSummaryEvents(String completionId,
-                                                                      String model,
-                                                                      String conversationId,
-                                                                      AiReasoningResultVO reasoningResult) {
-        List<ServerSentEvent<String>> events = new ArrayList<>();
-        if (hasText(reasoningResult.getSummary())) {
-            events.add(buildReasoningChunkEvent(completionId, model, conversationId, null, reasoningResult.getSummary()));
-        }
-        if (reasoningResult.getToolUsed() != null && !reasoningResult.getToolUsed().isEmpty()) {
-            events.add(buildReasoningChunkEvent(
-                    completionId,
-                    model,
-                    conversationId,
-                    null,
-                    "Tools used: " + String.join(", ", reasoningResult.getToolUsed())
-            ));
-        }
-        if (hasText(reasoningResult.getToolResultDigest())) {
-            events.add(buildReasoningChunkEvent(
-                    completionId,
-                    model,
-                    conversationId,
-                    null,
-                    reasoningResult.getToolResultDigest()
-            ));
-        }
-        return events;
     }
 
     private <T> CompletableFuture<T> applyToolIdleTimeout(CompletableFuture<T> reasoningTask,
@@ -608,6 +618,18 @@ public class AiChatServiceImpl implements AiChatService {
     private boolean isConversationOwnedByCurrentUser(String conversationId) {
         Long count = conversationMapper.countByConversationIdAndUserId(conversationId, UserContext.getUserId());
         return count != null && count > 0;
+    }
+
+    private record ConversationSession(String conversationId,
+                                       boolean isNew,
+                                       Flux<ServerSentEvent<String>> errorFlux) {
+        private static ConversationSession success(String conversationId, boolean isNew) {
+            return new ConversationSession(conversationId, isNew, null);
+        }
+
+        private static ConversationSession error(Flux<ServerSentEvent<String>> errorFlux) {
+            return new ConversationSession(null, false, errorFlux);
+        }
     }
 
     private static final class ToolIdleTimeoutException extends RuntimeException {

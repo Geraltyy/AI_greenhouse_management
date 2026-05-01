@@ -72,6 +72,12 @@ smartag:
     vector-weight: 0.75
     full-text-weight: 0.25
     request-timeout-seconds: 60
+  exa:
+    enabled: true
+    api-url: https://api.exa.ai/chat/completions
+    api-key:  # todo 填入api key
+    model: exa
+    request-timeout-seconds: 30
 
 springdoc:
   api-docs:

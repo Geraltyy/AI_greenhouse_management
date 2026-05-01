@@ -16,6 +16,12 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class ChatConfig {
 
+    private final LimitConfig limitConfig;
+
+    public ChatConfig(LimitConfig limitConfig) {
+        this.limitConfig = limitConfig;
+    }
+
     // ==================== ToolCallAdvisor（1.1.2 多轮工具必备） ====================
     @Bean
     public ToolCallAdvisor toolCallAdvisor() {
@@ -48,7 +54,7 @@ public class ChatConfig {
 
         ChatMemory chatMemory = MessageWindowChatMemory.builder()
                 .chatMemoryRepository(memoryRepo)
-                .maxMessages(30)
+                .maxMessages(limitConfig.getMaxMemoryMessages())
                 .build();
 
         return ChatClient.builder(chatModel)
