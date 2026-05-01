@@ -28,6 +28,7 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
 
     private static final String DEFAULT_TITLE = "New Chat";
     private static final Duration CACHE_TTL = Duration.ofDays(30);
+    private static final Duration EMPTY_CACHE_TTL = Duration.ofHours(1);
     private static final String META_FIELD_USER_ID = "userId";
     private static final String META_FIELD_TITLE = "title";
     private static final String META_FIELD_MESSAGE_COUNT = "messageCount";
@@ -35,6 +36,7 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
     private static final String META_FIELD_CREATED_AT = "createdAt";
     private static final String META_FIELD_UPDATED_AT = "updatedAt";
     private static final String META_FIELD_VISIBLE = "visible";
+    private static final String META_FIELD_EMPTY = "empty";
 
     private final StringRedisTemplate stringRedisTemplate;
     private final ObjectMapper objectMapper;
@@ -54,7 +56,9 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
         if (title == null || title.isBlank()) {
             return;
         }
-        ensureConversationCache(userId, conversationId);
+        if (!ensureConversationCache(userId, conversationId)) {
+            return;
+        }
         stringRedisTemplate.opsForHash().put(metaKey(conversationId), META_FIELD_TITLE, title);
         touchConversation(userId, conversationId);
     }
@@ -64,7 +68,9 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
         if (messages == null || messages.isEmpty()) {
             return;
         }
-        ensureConversationCache(userId, conversationId);
+        if (!ensureConversationCache(userId, conversationId)) {
+            return;
+        }
         int appended = 0;
         int rounds = 0;
         for (ChatMessageVO message : messages) {
@@ -96,7 +102,9 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
 
     @Override
     public List<ChatMessageVO> getRecentMessages(String userId, String conversationId) {
-        ensureConversationCache(userId, conversationId);
+        if (!ensureConversationCache(userId, conversationId)) {
+            return Collections.emptyList();
+        }
         List<String> cached = stringRedisTemplate.opsForList().range(memoryKey(conversationId), 0, -1);
         if (cached == null || cached.isEmpty()) {
             return Collections.emptyList();
@@ -111,13 +119,17 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
 
     @Override
     public long getMessageCount(String userId, String conversationId) {
-        ensureConversationCache(userId, conversationId);
+        if (!ensureConversationCache(userId, conversationId)) {
+            return 0L;
+        }
         return getMetaCount(conversationId, META_FIELD_MESSAGE_COUNT);
     }
 
     @Override
     public long getRoundCount(String userId, String conversationId) {
-        ensureConversationCache(userId, conversationId);
+        if (!ensureConversationCache(userId, conversationId)) {
+            return 0L;
+        }
         return getMetaCount(conversationId, META_FIELD_ROUND_COUNT);
     }
 
@@ -136,16 +148,25 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
         stringRedisTemplate.expire(userConversationsKey(userId), CACHE_TTL);
     }
 
-    private void ensureConversationCache(String userId, String conversationId) {
+    private boolean ensureConversationCache(String userId, String conversationId) {
         if (Boolean.TRUE.equals(stringRedisTemplate.hasKey(metaKey(conversationId)))) {
+            if (isEmptyPlaceholder(conversationId)) {
+                refreshEmptyPlaceholderTtl(conversationId);
+                return false;
+            }
             refreshConversationTtl(userId, conversationId);
-            return;
+            return true;
         }
-        reloadConversationCacheInternal(userId, conversationId);
+        return reloadConversationCacheInternal(userId, conversationId) != null;
     }
 
     private List<ChatMessageVO> reloadConversationCacheInternal(String userId, String conversationId) {
         Conversation conversation = resolveConversation(userId, conversationId);
+        if (conversation == null) {
+            cacheEmptyConversationPlaceholder(conversationId);
+            stringRedisTemplate.delete(memoryKey(conversationId));
+            return null;
+        }
         long messageCount = chatMemoryMapper.countByConversationId(conversationId);
         long roundCount = chatMemoryMapper.countRoundsByConversationId(conversationId);
         List<ChatMessageVO> recentMessages = chatMemoryMapper.findRecentConversationMessages(
@@ -165,12 +186,12 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
             }
         }
 
-        LocalDateTime createdAt = conversation != null && conversation.getCreatedAt() != null ? conversation.getCreatedAt() : now();
-        LocalDateTime updatedAt = conversation != null && conversation.getUpdatedAt() != null ? conversation.getUpdatedAt() : now();
-        String title = conversation != null && conversation.getTitle() != null && !conversation.getTitle().isBlank()
+        LocalDateTime createdAt = conversation.getCreatedAt() != null ? conversation.getCreatedAt() : now();
+        LocalDateTime updatedAt = conversation.getUpdatedAt() != null ? conversation.getUpdatedAt() : now();
+        String title = conversation.getTitle() != null && !conversation.getTitle().isBlank()
                 ? conversation.getTitle()
                 : DEFAULT_TITLE;
-        boolean visible = conversation == null || Integer.valueOf(1).equals(conversation.getIsVisible());
+        boolean visible = Integer.valueOf(1).equals(conversation.getIsVisible());
 
         overwriteConversationMeta(userId, conversationId, title, messageCount, roundCount, createdAt, updatedAt, visible);
         refreshUserConversationIndex(userId);
@@ -193,8 +214,16 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
         meta.put(META_FIELD_CREATED_AT, createdAt.toString());
         meta.put(META_FIELD_UPDATED_AT, updatedAt.toString());
         meta.put(META_FIELD_VISIBLE, Boolean.toString(visible));
+        meta.put(META_FIELD_EMPTY, Boolean.FALSE.toString());
         stringRedisTemplate.opsForHash().putAll(metaKey(conversationId), meta);
         refreshConversationTtl(userId, conversationId);
+    }
+
+    private void cacheEmptyConversationPlaceholder(String conversationId) {
+        Map<String, String> meta = new LinkedHashMap<>();
+        meta.put(META_FIELD_EMPTY, Boolean.TRUE.toString());
+        stringRedisTemplate.opsForHash().putAll(metaKey(conversationId), meta);
+        refreshEmptyPlaceholderTtl(conversationId);
     }
 
     private void refreshUserConversationIndex(String userId) {
@@ -223,6 +252,11 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
         return raw == null ? 0L : Long.parseLong(raw.toString());
     }
 
+    private boolean isEmptyPlaceholder(String conversationId) {
+        Object raw = stringRedisTemplate.opsForHash().get(metaKey(conversationId), META_FIELD_EMPTY);
+        return raw != null && Boolean.parseBoolean(raw.toString());
+    }
+
     private Conversation resolveConversation(String userId, String conversationId) {
         return conversationMapper.findByUserId(userId).stream()
                 .filter(conversation -> conversationId.equals(conversation.getConversationId()))
@@ -234,6 +268,10 @@ public class ConversationMemoryCacheServiceImpl implements ConversationMemoryCac
         stringRedisTemplate.expire(memoryKey(conversationId), CACHE_TTL);
         stringRedisTemplate.expire(metaKey(conversationId), CACHE_TTL);
         stringRedisTemplate.expire(userConversationsKey(userId), CACHE_TTL);
+    }
+
+    private void refreshEmptyPlaceholderTtl(String conversationId) {
+        stringRedisTemplate.expire(metaKey(conversationId), EMPTY_CACHE_TTL);
     }
 
     private boolean isValidMessage(ChatMessageVO message) {
